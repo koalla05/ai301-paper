@@ -11,6 +11,7 @@ Architecture: token embedding -> N x [pre-LN block: x + Attn(LN(x)); x + MLP(LN(
 There is no learned absolute position embedding, so any model can be run at any length.
 """
 
+import math
 from dataclasses import dataclass, asdict
 
 import torch
@@ -30,6 +31,12 @@ class GPTConfig:
     d_model: int = 128
     n_heads: int = 4
     rope_base: float = 10000.0
+    # FoX gate bias initialisation:
+    #   "zero"   : b_f = 0, every gate starts at f = 0.5 (the paper's default for the data-dependent gate)
+    #   "spread" : per-head time scales T_h from gate_T_min to gate_T_max (geometric), f = exp(-1/T_h)
+    gate_bias_init: str = "zero"
+    gate_T_min: float = 2.0
+    gate_T_max: float = 128.0
 
     def to_dict(self):
         return asdict(self)
@@ -54,6 +61,22 @@ def apply_rope(x, base=10000.0):
     rotated = torch.stack([x_even * cos - x_odd * sin,
                            x_even * sin + x_odd * cos], dim=-1)                              # (B, H, L, d/2, 2)
     return rotated.flatten(-2)                                                               # (B, H, L, d)
+
+
+# ---------------------------------------------------------------------------
+# Forget-gate bias initialisation
+# ---------------------------------------------------------------------------
+
+def spread_gate_bias(n_heads, T_min, T_max):
+    """
+    Bias b_h such that the gate starts at f_h = sigmoid(b_h) = exp(-1/T_h), i.e. memory decays by a factor e
+    every T_h tokens, with T_h geometrically spaced between T_min and T_max (paper, Appendix D):
+        T_h = exp(log T_min + (log T_max - log T_min) * h / (H - 1)),   h = 0..H-1
+        b_h = logit(exp(-1/T_h)) = -log(exp(1/T_h) - 1)
+    """
+    h = torch.arange(n_heads, dtype=torch.float64)
+    T = torch.exp(math.log(T_min) + (math.log(T_max) - math.log(T_min)) * h / max(1, n_heads - 1))   # (H,)
+    return (-torch.log(torch.expm1(1.0 / T))).float()                                               # (H,)
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +156,12 @@ class GPT(nn.Module):
         self.blocks = nn.ModuleList([Block(cfg) for _ in range(cfg.n_layers)])
         self.ln_f = nn.LayerNorm(cfg.d_model)
         self.head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)   # not tied to tok_emb, as in the paper
-        self.apply(self._init_weights)
+        self.apply(self._init_weights)                                   # gate bias = 0 here ("zero" init)
+        assert cfg.gate_bias_init in ("zero", "spread"), cfg.gate_bias_init
+        if cfg.attn == "fox" and cfg.gate_bias_init == "spread":
+            bias = spread_gate_bias(cfg.n_heads, cfg.gate_T_min, cfg.gate_T_max)   # (H,), same for every layer
+            for block in self.blocks:
+                block.attn.gate.bias.data.copy_(bias)
 
     @staticmethod
     def _init_weights(module):

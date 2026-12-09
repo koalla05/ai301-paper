@@ -34,6 +34,8 @@ STYLE = {
     "alibi": dict(color="#f47230", linestyle="--", label="ALiBi (fixed gate)"),
     "rope":  dict(color="#00b894", linestyle="-.", label="RoPE"),
     "nope":  dict(color="#f2a600", linestyle=":",  label="NoPE"),
+    # ablation: same model as "fox" with a different gate-bias init -> same hue family (darker blue)
+    "fox_spread": dict(color="#0e3d7e", linestyle=(0, (6, 2)), label="FoX, spread gate init (T = 2..128)"),
 }
 
 
@@ -45,6 +47,7 @@ def parse_args():
     p.add_argument("--smooth", type=int, default=32, help="moving-average window for the plot")
     p.add_argument("--tokens_per_batch", type=int, default=8192, help="batch size = this / context")
     p.add_argument("--device", default="auto")
+    p.add_argument("--tag", default="", help="suffix for output file names (e.g. an ablation)")
     return p.parse_args()
 
 
@@ -106,16 +109,18 @@ def plot(curves, ctx, args, path):
         else:
             ax.set_ylabel("per-token loss (nats)")
             ax.set_title("full range", fontsize=10, loc="left")
-            ax.legend(frameon=False, fontsize=9)
     fig.suptitle(f"Per-token validation loss vs. position (trained at {args.train_ctx}, evaluated at {ctx}; "
                  f"moving average over {args.smooth} positions)", fontsize=11)
-    fig.tight_layout()
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=len(labels), frameon=False, fontsize=9)
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
 
 def main():
     args = parse_args()
+    suffix = f"_{args.tag}" if args.tag else ""
     device = pick_device(args.device)
     data = CharDataset()
     os.makedirs("results", exist_ok=True)
@@ -143,7 +148,8 @@ def main():
         plot_ctx, plot_curves = ctx, curves
 
     # Plot the longest evaluated context.
-    plot(plot_curves, plot_ctx, args, "results/length_extrapolation.png")
+    out = f"results/length_extrapolation{suffix}.png"
+    plot(plot_curves, plot_ctx, args, out)
 
     # Table: P(256), P(512), P(1024) from the 1024 run (more windows), P(2048) from the 2048 run.
     lines = ["| model | P(256) | P(512) | P(1024) | P(2048) |", "|---|---|---|---|---|"]
@@ -158,11 +164,11 @@ def main():
     print("\nPrefix perplexity P(l) = exp(mean per-token loss over the first l positions):\n" + table)
 
     results["table_markdown"] = table
-    with open("results/length_eval.json", "w") as fh:
+    with open(f"results/length_eval{suffix}.json", "w") as fh:
         json.dump(results, fh)
-    with open("results/length_eval.md", "w") as fh:
+    with open(f"results/length_eval{suffix}.md", "w") as fh:
         fh.write(table + "\n")
-    print("saved results/length_extrapolation.png, results/length_eval.json, results/length_eval.md")
+    print(f"saved {out}, results/length_eval{suffix}.json, results/length_eval{suffix}.md")
 
 
 if __name__ == "__main__":

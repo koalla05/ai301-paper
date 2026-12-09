@@ -24,6 +24,8 @@ from fox.model import ATTN_TYPES, GPT, GPTConfig
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--attn", choices=ATTN_TYPES, required=True)
+    p.add_argument("--name", default=None, help="run name for checkpoint/log files (default: --attn)")
+    p.add_argument("--gate_bias_init", choices=["zero", "spread"], default="zero", help="FoX only")
     p.add_argument("--ctx", type=int, default=256, help="training context length")
     p.add_argument("--steps", type=int, default=3000)
     p.add_argument("--batch", type=int, default=32)
@@ -85,12 +87,13 @@ def estimate_val_loss(model, data, args, device):
 
 def main():
     args = parse_args()
+    name = args.name or args.attn
     torch.manual_seed(args.seed)
     device = pick_device(args.device)
     data = CharDataset()
 
     cfg = GPTConfig(vocab_size=data.vocab_size, attn=args.attn, n_layers=args.n_layers,
-                    d_model=args.d_model, n_heads=args.n_heads)
+                    d_model=args.d_model, n_heads=args.n_heads, gate_bias_init=args.gate_bias_init)
     model = GPT(cfg).to(device)
     print(f"attn={args.attn}  device={device}  params={model.num_params():,}")
     if args.attn == "fox":
@@ -103,7 +106,7 @@ def main():
            "train": [], "val": []}
     t0 = time.time()
 
-    pbar = tqdm(range(args.steps), desc=args.attn)
+    pbar = tqdm(range(args.steps), desc=name)
     for step in pbar:
         lr = lr_at(step, args)
         for group in opt.param_groups:
@@ -130,8 +133,8 @@ def main():
     os.makedirs("checkpoints", exist_ok=True)
     os.makedirs("results", exist_ok=True)
     torch.save({"model": model.state_dict(), "config": cfg.to_dict(), "args": vars(args),
-                "chars": data.chars}, f"checkpoints/{args.attn}.pt")
-    with open(f"results/train_log_{args.attn}.json", "w") as fh:
+                "chars": data.chars}, f"checkpoints/{name}.pt")
+    with open(f"results/train_log_{name}.json", "w") as fh:
         json.dump(log, fh, indent=1)
     print(f"done in {log['train_time_sec'] / 60:.1f} min; final val loss {log['val'][-1]['loss']:.4f}")
 
