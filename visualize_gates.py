@@ -19,6 +19,7 @@ import math
 import os
 
 import matplotlib.pyplot as plt
+from matplotlib.ticker import PercentFormatter
 import numpy as np
 import torch
 
@@ -29,6 +30,7 @@ from fox.model import GPT, GPTConfig
 THRESHOLD = 0.1            # "memory length" = distance at which exp(D) falls below this
 PUNCT = set(",.;:!?'-")
 BLUE = "#257de0"
+ORANGE = "#f47230"         # ALiBi colour, same as in the length-extrapolation plot
 HEAD_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]   # validated categorical palette, fixed order
 
 
@@ -128,21 +130,43 @@ def style(ax):
 # ---------------------------------------------------------------------------
 
 def plot_histograms(f, stats, path):
-    """f: (n_layers, H, N) gate values."""
+    """f: (n_layers, H, N) gate values.
+
+    An extra bottom row shows ALiBi for comparison: as a forget gate, ALiBi head h is the
+    constant f = exp(-m_h) at every token (and in every layer), so its "histogram" is one spike at 100%.
+    """
     n_layers, H, _ = f.shape
-    fig, axes = plt.subplots(n_layers, H, figsize=(3 * H, 2.1 * n_layers), sharex=True)
+    n_rows = n_layers + 1
+    fig, axes = plt.subplots(n_rows, H, figsize=(3 * H, 2.1 * n_rows), sharex=True)
     bins = np.linspace(0, 1, 41)
+    width = bins[1] - bins[0]
     for l in range(n_layers):
         for h in range(H):
             ax = axes[l, h]
-            ax.hist(f[l, h], bins=bins, color=BLUE, edgecolor="white", linewidth=0.5)
+            # weights -> each bar is the % of all characters whose gate falls in that bin
+            weights = np.full(f[l, h].shape, 100.0 / f[l, h].size)
+            ax.hist(f[l, h], bins=bins, weights=weights, color=BLUE, edgecolor="white", linewidth=0.5)
             s = stats["heads"][f"L{l}H{h}"]
             ax.axvline(s["median_f"], color="#333333", linewidth=1, linestyle="--")
-            ax.set_title(f"layer {l}, head {h}:  median f = {s['median_f']:.2f}", fontsize=8.5, loc="left")
-            ax.set_yticks([])
+            ax.set_title(f"FoX layer {l}, head {h}:  median f = {s['median_f']:.2f}", fontsize=8.5, loc="left")
+
+    # ALiBi row: constant gate f_h = exp(-m_h), the same value for every character
+    f_alibi = torch.exp(-alibi_slopes(H)).tolist()                          # (H,)
+    for h in range(H):
+        ax = axes[n_layers, h]
+        ax.bar(f_alibi[h], 100.0, width=width, color=ORANGE, edgecolor="white", linewidth=0.5)
+        ax.set_ylim(0, 105)
+        ax.set_title(f"ALiBi head {h} (all layers):  f = {f_alibi[h]:.3f}", fontsize=8.5, loc="left")
+
+    for l in range(n_rows):
+        for h in range(H):
+            ax = axes[l, h]
+            ax.yaxis.set_major_formatter(PercentFormatter(decimals=0))
+            ax.tick_params(axis="y", labelsize=7.5)
             style(ax)
-            ax.spines["left"].set_visible(False)
-            if l == n_layers - 1:
+            if h == 0:
+                ax.set_ylabel("% of characters", fontsize=8)
+            if l == n_rows - 1:
                 ax.set_xlabel("forget gate f_t")
     fig.suptitle("Distribution of forget-gate values on validation text "
                  "(f ≈ 1: keep memory, f ≈ 0: forget everything before this token)", fontsize=10)

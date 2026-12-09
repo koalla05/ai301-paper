@@ -47,7 +47,7 @@ ALiBi and FoX stay flat, and FoX has the lowest loss everywhere.*
 *P(l) = exp(average loss over the first l positions). All models have about 805k parameters and were trained identically: same data, seed, batches and hyperparameters.*
 
 1. **FoX and ALiBi extrapolate; RoPE and NoPE do not.** RoPE's perplexity over 2048 characters is about 13× its perplexity over the first 256. FoX's stays the same (4.42 → 4.37).
-2. **FoX is the best model overall**, including *inside* the training length. Its edge over ALiBi comes from being a better model in general, not from extrapolating "more": both stay flat.
+2. **FoX is the best model overall**, including *inside* the training length. FoX's perplexity is lower than ALiBi's by about the same amount at every length (4.42 vs 4.84 at 256, 4.37 vs 4.76 at 2048). So FoX doesn't win because it extrapolates better (both stay flat); it wins because it is already better on the training length, and it keeps that lead.
 3. **The gates learn readable behaviour.** Some heads reset at every space (they only look inside the current word), others reset at punctuation.
 4. **But the gates stay very short-sighted** (memory of about 3 characters) unless initialised otherwise. An ablation shows that the initialisation largely decides this, and that FoX still extrapolates when its heads look 50+ characters back.
 
@@ -63,7 +63,7 @@ $$o_i = \frac{\sum_{j \le i} \exp(q_i^\top k_j)\, v_j}{\sum_{j \le i} \exp(q_i^\
 
 (In practice $q_i^\top k_j$ is divided by $\sqrt{d}$; omitted here for readability.)
 
-**2. Linear attention is an RNN.** Replace $\exp(q^\top k)$ by $\phi(q)^\top \phi(k)$ (we use $\phi = \text{elu} + 1$). The sums can then be carried forward as a running state:
+**2. Linear attention is an RNN.** Replace $\exp(q^\top k)$ by $\phi(q)^\top \phi(k)$ (I use $\phi = \text{elu} + 1$). The sums can then be carried forward as a running state:
 
 $$S_t = S_{t-1} + v_t \phi(k_t)^\top, \qquad z_t = z_{t-1} + \phi(k_t), \qquad o_t = \frac{S_t\, \phi(q_t)}{z_t^\top \phi(q_t)}$$
 
@@ -81,7 +81,7 @@ $$D_{ij} = \log F_{ij} = \sum_{l=j+1}^{i} \log f_l = c_i - c_j, \qquad c_i = \su
 
 $$\boxed{\;O = \text{softmax}\!\left(\frac{QK^\top}{\sqrt d} + D\right) V\;}$$
 
-with $D_{ij} = -\infty$ for $j > i$ (the causal mask, "log 0"). A cumulative sum computes all $c_i$ at once, so building $D$ costs almost nothing. We use `F.logsigmoid` to get $\log f$ without numerical trouble.
+with $D_{ij} = -\infty$ for $j > i$ (the causal mask, "log 0"). A cumulative sum computes all $c_i$ at once, so building $D$ costs almost nothing. I use `F.logsigmoid` to get $\log f$ without numerical trouble.
 
 **6. ALiBi is a special case.** If the gate is a **constant** per head, $f^{(h)} = e^{-m_h}$, then $D_{ij} = -m_h (i - j)$, which is exactly ALiBi's linear distance penalty. FoX generalises ALiBi by letting the decay **depend on the content**.
 
@@ -209,7 +209,7 @@ All 10 tests pass (`pytest`, about 2 seconds). The largest differences are aroun
 
 Top: gate values along a real snippet (grey columns = spaces and newlines). Bottom: the average gate value for each kind of character, per head.
 
-- **Word-boundary heads:** layer 0 heads 0–1 and layer 1 head 1 drop to **f ≈ 0.03 at every space and newline**. They "forget everything before the current word".
+- **Word-boundary heads:** layer 0 heads 0–1 and layer 1 head 1 drop to **f ≈ 0.03–0.05 at every space and newline** (bottom table, "space" and "newline" rows). The top panel shows only one of them, layer 0 head 0, as an example. They "forget everything before the current word".
 - **Punctuation heads:** layer 2 head 3 drops at punctuation (0.09) but not at spaces. Layer 2 head 1 does the opposite: it stays open at spaces (0.75) and closes at punctuation (0.14).
 - A fixed ALiBi slope cannot do any of this: its decay is the same whatever the character.
 
@@ -226,6 +226,7 @@ Top: gate values along a real snippet (grey columns = spaces and newlines). Bott
 
 - **Layer 0 is a set of spikes.** Its input is only the character embedding, so its gate is a lookup table with at most 65 values, one per character. Later layers see context, so their distributions are smooth.
 - **No head keeps f ≈ 1.** Medians are 0.3–0.55, and 0.73 for the "longest" head.
+- **ALiBi for comparison (orange, bottom row).** Written as a forget gate, ALiBi head $h$ is the constant $f = e^{-m_h}$ (0.78, 0.94, 0.98, 0.996) at every character and in every layer, so each histogram is a single spike at 100%. FoX's gates are spread out because they depend on the character and its context. They also sit much lower than ALiBi's: even FoX's longest head (median 0.73) forgets faster than ALiBi's shortest one (0.78).
 
 ### Memory length per head
 
@@ -241,9 +242,22 @@ Top: gate values along a real snippet (grey columns = spaces and newlines). Bott
 
 ## Ablation: does the gate initialisation matter?
 
-With bias 0, every gate starts at f = 0.5, so a token 10 positions back starts with weight $0.5^{10} \approx 0.001$ and receives almost no gradient. **Is the short memory learned, or forced by the initialisation?**
+The gate is $f_t = \sigma(w_f^\top x_t + b_f)$. In both runs the weights $w_f$ start small ($\mathcal N(0, 0.02)$, so $w_f^\top x_t \approx 0$), so at the start the gate value is set by the **bias** $b_f$ alone. The two runs differ only in that bias.
 
-We retrained FoX with one change: a **spread** initial bias, as in the paper's appendix. Head $h$ starts at $f_h = e^{-1/T_h}$ with time scales $T_h = 2, 8, 32, 128$ tokens. The gate weights still start near zero, so the gate can still learn to depend on the content.
+**Main run: "zero" init.** $b_f = 0$ for every head, so every gate starts at $f \approx \sigma(0) = 0.5$, and the memory at init is $\ln 0.1 / \ln 0.5 \approx 3.3$ tokens. A token 10 positions back starts with weight $0.5^{10} \approx 0.001$ and receives almost no gradient. **Is the short memory learned, or forced by the initialisation?**
+
+**Ablation: "spread" init** (from the paper's appendix). Each head gets its own time scale $T_h$, spaced geometrically from 2 to 128 (the same in every layer). The bias is chosen so that the gate starts at $f_h = e^{-1/T_h}$:
+
+$$b_h = -\log\big(e^{1/T_h} - 1\big) \quad\Rightarrow\quad \sigma(b_h) = e^{-1/T_h}$$
+
+| head | $T_h$ | starting gate $f_h$ | memory at init ($T_h \ln 10$) |
+|---|---|---|---|
+| 0 | 2 | 0.61 | ≈ 5 tokens |
+| 1 | 8 | 0.88 | ≈ 18 tokens |
+| 2 | 32 | 0.97 | ≈ 74 tokens |
+| 3 | 128 | 0.992 | ≈ 295 tokens |
+
+($T_h$ is roughly the number of tokens over which the memory shrinks by a factor $e$.) The gate weights still start near zero, so the gate can still learn to depend on the content. In code: `spread_gate_bias` in [fox/model.py](fox/model.py), selected with `--gate_bias_init spread` in `train.py` (full command in [How to run](#how-to-run)). Everything else (data, seed, hyperparameters) is the same as in the main run.
 
 ![Ablation](results/length_extrapolation_gate_init.png)
 
@@ -268,9 +282,9 @@ We retrained FoX with one change: a **spread** initial bias, as in the paper's a
 
 **Limitations (please read the results with these in mind):**
 - **One seed per model.** The 0.08-nat gap between FoX and ALiBi is consistent across positions; the 0.02 gap between FoX and RoPE inside the training length, and the 0.03 gap in the ablation, may be noise.
-- **Small, short-range task.** Character-level Shakespeare mostly needs local context, so the loss does not keep falling with longer context. The paper shows that on long web documents with 16k-token training contexts. Our setting cannot show whether long-memory heads help.
+- **Small, short-range task.** Character-level Shakespeare mostly needs local context, so the loss does not keep falling with longer context. The paper shows that on long web documents with 16k-token training contexts. My setting cannot show whether long-memory heads help.
 - **All models overfit somewhat** (train ≈ 1.1–1.2 vs. val ≈ 1.5). There is no dropout, to keep the code simple.
-- **Simple implementation.** We build the full L×L matrix D (fine up to 2048 tokens). The paper instead computes $c_i - c_j$ on the fly inside a FlashAttention kernel.
+- **Simple implementation.** I build the full L×L matrix D (fine up to 2048 tokens). The paper instead computes $c_i - c_j$ on the fly inside a FlashAttention kernel.
 - **"FoX (LLaMA)"-style only.** The paper's stronger "Pro" block (output gate, output norm, QK-norm, KV-shift) is not implemented.
 
 **Next steps:**
